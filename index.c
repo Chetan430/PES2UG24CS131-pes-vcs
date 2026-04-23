@@ -27,6 +27,7 @@
 // ─── PROVIDED ────────────────────────────────────────────────────────────────
 
 // Find an index entry by path (linear scan).
+int object_write(ObjectType type, const void *data, size_t len, ObjectID *id_out);
 IndexEntry* index_find(Index *index, const char *path) {
     for (int i = 0; i < index->count; i++) {
         if (strcmp(index->entries[i].path, path) == 0)
@@ -135,12 +136,35 @@ int index_status(const Index *index) {
 //
 // Returns 0 on success, -1 on error.
 int index_load(Index *index) {
-    // TODO: Implement index loading
-    // (See Lab Appendix for logical steps)
-    (void)index;
-    return -1;
-}
+    index->count = 0;
 
+    FILE *f = fopen(INDEX_FILE, "r");
+    if (!f) {
+        // No index file yet → not an error
+        return 0;
+    }
+
+    while (!feof(f)) {
+        IndexEntry e;
+        char hex[HASH_HEX_SIZE + 1];
+
+        if (fscanf(f, "%o %64s %llu %u %[^\n]\n",
+                   &e.mode,
+                   hex,
+                   &e.mtime_sec,
+                   &e.size,
+                   e.path) != 5) {
+            break;
+        }
+
+        hex_to_hash(hex, &e.hash);
+
+        index->entries[index->count++] = e;
+    }
+
+    fclose(f);
+    return 0;
+}
 // Save the index to .pes/index atomically.
 //
 // HINTS - Useful functions and syscalls:
@@ -151,11 +175,43 @@ int index_load(Index *index) {
 //   - rename                           : atomically moving the temp file over the old index
 //
 // Returns 0 on success, -1 on error.
+int compare_entries(const void *a, const void *b) {
+    const IndexEntry *ea = a;
+    const IndexEntry *eb = b;
+    return strcmp(ea->path, eb->path);
+}
+
 int index_save(const Index *index) {
-    // TODO: Implement atomic index saving
-    // (See Lab Appendix for logical steps)
-    (void)index;
-    return -1;
+    FILE *f = fopen(".pes/index.tmp", "w");
+    if (!f) return -1;
+
+    // Sort entries by path
+    IndexEntry sorted[index->count];
+    memcpy(sorted, index->entries, sizeof(sorted));
+    qsort(sorted, index->count, sizeof(IndexEntry), compare_entries);
+
+    for (int i = 0; i < index->count; i++) {
+        char hex[HASH_HEX_SIZE + 1];
+        hash_to_hex(&sorted[i].hash, hex);
+
+        fprintf(f, "%o %s %lu %u %s\n",
+                sorted[i].mode,
+                hex,
+                sorted[i].mtime_sec,
+                sorted[i].size,
+                sorted[i].path);
+    }
+
+    fflush(f);
+    fsync(fileno(f));
+    fclose(f);
+
+    // Atomic rename
+    if (rename(".pes/index.tmp", ".pes/index") != 0) {
+        return -1;
+    }
+
+    return 0;
 }
 
 // Stage a file for the next commit.
@@ -168,8 +224,49 @@ int index_save(const Index *index) {
 //
 // Returns 0 on success, -1 on error.
 int index_add(Index *index, const char *path) {
-    // TODO: Implement file staging
-    // (See Lab Appendix for logical steps)
-    (void)index; (void)path;
-    return -1;
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+
+    fseek(f, 0, SEEK_END);
+    size_t size = ftell(f);
+    rewind(f);
+
+    void *buffer = malloc(size);
+    if (!buffer) {
+        fclose(f);
+        return -1;
+    }
+
+    if (fread(buffer, 1, size, f) != size) {
+        fclose(f);
+        free(buffer);
+        return -1;
+    }
+    fclose(f);
+
+    ObjectID id;
+    if (object_write(OBJ_BLOB, buffer, size, &id) != 0) {
+        free(buffer);
+        return -1;
+    }
+
+    free(buffer);
+
+    struct stat st;
+    if (stat(path, &st) != 0) return -1;
+
+    IndexEntry e;
+    memset(&e, 0, sizeof(e));   // MUST
+
+    e.mode = st.st_mode;
+    e.hash = id;                  
+    e.mtime_sec = st.st_mtime;
+    e.size = st.st_size;
+
+    strncpy(e.path, path, sizeof(e.path) - 1);
+    e.path[sizeof(e.path) - 1] = '\0';
+
+    index->entries[index->count++] = e;
+
+    return index_save(index);
 }

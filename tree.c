@@ -15,6 +15,8 @@
 #include <string.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include "index.h"
+#include "pes.h"
 
 // ─── Mode Constants ─────────────────────────────────────────────────────────
 
@@ -130,8 +132,39 @@ int tree_serialize(const Tree *tree, void **data_out, size_t *len_out) {
 //
 // Returns 0 on success, -1 on error.
 int tree_from_index(ObjectID *id_out) {
-    // TODO: Implement recursive tree building
-    // (See Lab Appendix for logical steps)
-    (void)id_out;
-    return -1;
+    Index index;
+
+    // Load index
+    if (index_load(&index) != 0) return -1;
+
+    Tree tree;
+    tree.count = 0;
+
+    // Copy index → tree
+    for (int i = 0; i < index.count; i++) {
+        TreeEntry *e = &tree.entries[tree.count++];
+
+        e->mode = index.entries[i].mode;
+        e->hash = index.entries[i].hash;
+        const char *path = index.entries[i].path;
+const char *slash = strrchr(path, '/');
+
+if (slash)
+    strcpy(e->name, slash + 1);
+else
+    strcpy(e->name, path);
+    }
+
+    // Serialize tree
+    void *data;
+    size_t len;
+
+    if (tree_serialize(&tree, &data, &len) != 0)
+        return -1;
+
+    // Store tree object
+    int res = object_write(OBJ_TREE, data, len, id_out);
+
+    free(data);
+    return res;
 }

@@ -24,6 +24,8 @@
 #include <time.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <sys/stat.h>
+#include <string.h>
 
 // Forward declarations (implemented in object.c)
 int object_write(ObjectType type, const void *data, size_t len, ObjectID *id_out);
@@ -194,8 +196,57 @@ int head_update(const ObjectID *new_commit) {
 //
 // Returns 0 on success, -1 on error.
 int commit_create(const char *message, ObjectID *commit_id_out) {
-    // TODO: Implement commit creation
-    // (See Lab Appendix for logical steps)
-    (void)message; (void)commit_id_out;
-    return -1;
+    Index index;
+
+    // 1. Load index
+    if (index_load(&index) != 0 || index.count == 0) {
+        printf("error: nothing to commit\n");
+        return -1;
+    }
+
+    // 2. Create tree from index
+    ObjectID tree_id;
+    if (tree_from_index(&tree_id) != 0) {
+        printf("error: failed to write tree\n");
+        return -1;
+    }
+
+    // 3. Convert tree hash to hex
+    char tree_hex[65];
+    hash_to_hex(&tree_id, tree_hex);
+
+    // 4. Build commit content
+    char content[1024];
+    snprintf(content, sizeof(content),
+        "tree %s\n\n%s\n",
+        tree_hex,
+        message ? message : ""
+    );
+
+    // 5. Write commit object
+    ObjectID commit_id;
+    if (object_write(OBJ_COMMIT, content, strlen(content), &commit_id) != 0) {
+        printf("error: failed to write commit object\n");
+        return -1;
+    }
+
+    // 6. Convert commit hash to hex
+    char commit_hex[65];
+    hash_to_hex(&commit_id, commit_hex);
+
+    // 7. Update HEAD reference (main branch)
+    FILE *f = fopen(".pes/refs/heads/main", "w");
+    if (!f) {
+        printf("error: cannot update branch\n");
+        return -1;
+    }
+    fprintf(f, "%s\n", commit_hex);
+    fclose(f);
+
+    // 8. Output commit id
+    if (commit_id_out) {
+        *commit_id_out = commit_id;
+    }
+
+    return 0;
 }
